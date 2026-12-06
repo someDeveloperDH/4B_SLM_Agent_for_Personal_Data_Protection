@@ -1,0 +1,37 @@
+model:
+  name: google/gemma-3-4b-it
+  path: Defender/models/comparison/gemma-3-4b-it
+  revision: 093f9f388b31de276ce2de164bdc2081324b9767
+  protocol: gemma_json
+data:
+  default_size: 1k
+  paths:
+    1k:
+      train: FineTuning/data/train/reporter-1k.jsonl
+      validation: FineTuning/data/evaluation/validation/reporter-1k.jsonl
+      test: FineTuning/data/evaluation/test/reporter-1k.jsonl
+    5k:
+      train: FineTuning/data/train/reporter-5k.jsonl
+      validation: FineTuning/data/evaluation/validation/reporter-5k.jsonl
+      test: FineTuning/data/evaluation/test/reporter-5k.jsonl
+    10k:
+      train: FineTuning/data/train/reporter-10k.jsonl
+      validation: FineTuning/data/evaluation/validation/reporter-10k.jsonl
+      test: FineTuning/data/evaluation/test/reporter-10k.jsonl
+training:
+  epochs: 10
+  seed: 42
+  learning_rate: 0.0001
+  gradient_accumulation: 8
+  max_sequence_length: 1024
+  max_grad_norm: 1
+  patience: 2
+  min_delta: 0.001
+lora:
+  exclude_modules: '.*\bvision_tower\b.*'
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - v_proj

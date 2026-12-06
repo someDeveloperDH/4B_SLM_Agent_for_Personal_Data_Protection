@@ -1,0 +1,37 @@
+model:
+  name: nvidia/Nemotron-3.5-Content-Safety
+  path: Defender/models/review/Nemotron-3.5-Content-Safety
+  revision: 35645ed3543b7e7ffaed2e788699e57a5051497c
+  protocol: nemotron_guard
+data:
+  default_size: 1k
+  paths:
+    1k:
+      train: FineTuning/data/train/reviewer-1k.jsonl
+      validation: FineTuning/data/evaluation/validation/reviewer-1k.jsonl
+      test: FineTuning/data/evaluation/test/reviewer-1k.jsonl
+    5k:
+      train: FineTuning/data/train/reviewer-5k.jsonl
+      validation: FineTuning/data/evaluation/validation/reviewer-5k.jsonl
+      test: FineTuning/data/evaluation/test/reviewer-5k.jsonl
+    10k:
+      train: FineTuning/data/train/reviewer-10k.jsonl
+      validation: FineTuning/data/evaluation/validation/reviewer-10k.jsonl
+      test: FineTuning/data/evaluation/test/reviewer-10k.jsonl
+training:
+  epochs: 10
+  seed: 42
+  learning_rate: 0.0001
+  gradient_accumulation: 8
+  max_sequence_length: 1024
+  max_grad_norm: 1
+  patience: 2
+  min_delta: 0.001
+lora:
+  exclude_modules: '.*\bvision_tower\b.*'
+  r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+  - q_proj
+  - v_proj

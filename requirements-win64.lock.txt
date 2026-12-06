@@ -1,0 +1,10 @@
+# Windows x64 / Python 3.11, base runtime and its dependencies.
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==45.0.7
+packaging==26.3
+pillow==13.0.0
+pycparser==3.12
+PyMuPDF==1.26.5
+PyYAML==6.0.4
+reportlab==4.4.5

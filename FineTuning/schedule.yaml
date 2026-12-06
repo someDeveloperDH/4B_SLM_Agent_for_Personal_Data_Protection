@@ -1,0 +1,32 @@
+stop_on_failed_evaluation: false
+jobs:
+  - role: detector
+    size: 1k
+    version: 1k-grounded-v2
+    data_dir: FineTuning/data/grounded-v2
+    steps: [generate, baseline, train, evaluate]
+  - role: investigator
+    size: 1k
+    version: 1k-grounded-v2
+    data_dir: FineTuning/data/grounded-v2
+    steps: [generate, baseline, train, evaluate]
+  - role: classifier
+    size: 1k
+    version: 1k-grounded-v2
+    data_dir: FineTuning/data/grounded-v2
+    steps: [generate, baseline, train, evaluate]
+  - role: responder
+    size: 1k
+    version: 1k-grounded-v2
+    data_dir: FineTuning/data/grounded-v2
+    steps: [generate, baseline, train, evaluate]
+  - role: reporter
+    size: 1k
+    version: 1k-grounded-v2
+    data_dir: FineTuning/data/grounded-v2
+    steps: [generate, baseline, train, evaluate]
+  - role: reviewer
+    size: 1k
+    version: 1k-grounded-v2
+    data_dir: FineTuning/data/grounded-v2
+    steps: [generate, baseline, train, evaluate]

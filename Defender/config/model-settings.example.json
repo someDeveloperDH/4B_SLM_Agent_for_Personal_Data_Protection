@@ -1,0 +1,18 @@
+{
+  "hardware": "NVIDIA GeForce RTX 5070 Ti 16 GB",
+  "inference_server": "Ollama",
+  "models": {
+    "replace-with-registered-baseline-id": {
+      "revision": null,
+      "quantization": null,
+      "context_tokens": null,
+      "load_method": null
+    },
+    "replace-with-registered-main-id": {
+      "revision": null,
+      "quantization": null,
+      "context_tokens": null,
+      "load_method": null
+    }
+  }
+}

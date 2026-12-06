@@ -1,0 +1,8 @@
+{
+  "detector": {"repo": "Qwen/Qwen3Guard-Gen-4B", "path": "review/Qwen3Guard-Gen-4B", "protocol": "qwen_guard"},
+  "investigator": {"repo": "microsoft/Phi-4-mini-instruct", "path": "comparison/Phi-4-mini-instruct", "protocol": "json"},
+  "classifier": {"repo": "athena129/CyberSecQwen-4B", "path": "main/CyberSecQwen-4B", "protocol": "json"},
+  "responder": {"repo": "Qwen/Qwen3-4B-Instruct-2507", "path": "baseline/Qwen3-4B-Instruct-2507", "protocol": "json"},
+  "reporter": {"repo": "google/gemma-3-4b-it", "path": "comparison/gemma-3-4b-it", "protocol": "gemma_json"},
+  "reviewer": {"repo": "nvidia/Nemotron-3.5-Content-Safety", "path": "review/Nemotron-3.5-Content-Safety", "protocol": "nemotron_guard"}
+}

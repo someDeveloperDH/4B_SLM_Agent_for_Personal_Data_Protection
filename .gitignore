@@ -1,0 +1,47 @@
+# Python, editor and local tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.venv/
+.conda/
+/.vscode/
+
+# Local weights and experiment output
+/Defender/models/
+/Defender/artifacts/
+/FineTuning/adapters/*/*
+!/FineTuning/adapters/*/.gitkeep
+/FineTuning/reports/*
+!/FineTuning/reports/README.md
+/output/
+*.safetensors
+*.gguf
+*.ckpt
+pytorch_model*.bin
+
+# Generated role datasets and manifests
+/FineTuning/data/**
+!/FineTuning/data/**/
+!/FineTuning/data/**/README.md
+
+# Local banks, audit stores and replay runs
+/Attacker/records/local/
+/DB_Centre/local/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+/Defender/config/model-settings.json
