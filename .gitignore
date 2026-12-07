@@ -6,17 +6,24 @@ __pycache__/
 .ruff_cache/
 .cache/
 .venv/
+/venv/
 .conda/
 /.vscode/
+.coverage
+/.coverage.*
+/htmlcov/
+~$*
 
 # Local weights and experiment output
 /Defender/models/
 /Defender/artifacts/
+/result_docs/
 /FineTuning/adapters/*/*
 !/FineTuning/adapters/*/.gitkeep
 /FineTuning/reports/*
 !/FineTuning/reports/README.md
 /output/
+/제출용/
 *.safetensors
 *.gguf
 *.ckpt

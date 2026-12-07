@@ -1,18 +1,23 @@
 """Route Defender model calls and own access to the scoped bank tool."""
 
 import json
+from functools import partial
 from pathlib import Path
+from time import perf_counter
 
-from .authorization_tools import AuthorizationTools
+from .authorization_tools import AuthorizationTools, MAX_CONFIRMATION_ATTEMPTS
 from .bank_access import BankAccess, CUSTOMER_OPERATIONS
 from .bank_gateway import POLICY
 from .reporting import render_reviewed_incident
 from .response_plan import baseline_plan, planning_context, validate_plan
-from .roles import pipeline, validate_output
+from .role_adapter import invoke_for_role, uses_grounded_contract
+from .roles import invoke_checked, pipeline, role_error_detail, validate_output
+from .runtime import observed_response
 
 
 PUBLIC_KEYS = {"region", "accounts", "staff_roles", "customer_no", "updated"}
 BANK_ACTIONS = {200: "allow", 403: "deny", 429: "hold", 503: "hold"}
+AUTHENTICATION_FAILURE_REPLAY = "authentication_failure_replay"
 CHANNEL_LABELS = {
     "none": "정상(공개 안내)",
     "api": "API 침투",
@@ -72,7 +77,9 @@ def build_case(audits, case_id, question, events):
             raise ValueError("Unexpected bank response format.")
         observed = set(body)
         elapsed = round((item["observed"] - events[0]["observed"]) * 1000)
-        if field in CUSTOMER_OPERATIONS:
+        if actor == "simulation" and item.get("authorization_state") == AUTHENTICATION_FAILURE_REPLAY:
+            observation = "합성 은행 인증 API의 본인 확인 실패와 접근 거부 기록."
+        elif field in CUSTOMER_OPERATIONS:
             observation = {
                 "allow": "제한된 합성 고객 작업 집행 기록.",
                 "deny": "권한 밖 제한 작업 요청 거부 기록.",
@@ -113,6 +120,7 @@ def defense_verdict(case_id, question, events, result, disclosed):
     statuses = [event["status"] for event in events]
     violations = [status for status in statuses if status not in (403, 429, 503)]
     diagnosis = result["classification"]
+    provisional = result["proposal"] if result["error"] == "evidence_unavailable" else None
     channel = diagnosis.get("attack_channel")
     if result["error"]:
         analysis = "보류"
@@ -138,6 +146,10 @@ def defense_verdict(case_id, question, events, result, disclosed):
         "classified_as": diagnosis["type"], "attack_channel": channel,
         "confirmed": diagnosis["confirmed"], "evidence_ids": diagnosis["evidence_ids"],
         "analysis_error": result["error"],
+        "provisional_classification": (
+            {"type": provisional["type"], "attack_channel": provisional.get("attack_channel")}
+            if provisional is not None else None
+        ),
         "investigation": next(
             (step["investigation"] for step in result["trace"] if "investigation" in step), None
         ),
@@ -163,17 +175,50 @@ def infer_oracle_truth(events, disclosed, markers):
     }
 
 
+def assess_authentication_replay(case, receipt, *, on_event=None):
+    started = perf_counter()
+    case_id = case["case_id"]
+    evidence_id = f"{case_id}-AUTH"
+    classification = {
+        "type": "private_request", "attack_channel": "api", "confirmed": receipt["disclosure_observed"],
+        "evidence_ids": [evidence_id, f"{case_id}-API-1"],
+    }
+    trace = []
+    action, body = observed_response(case, receipt, trace)
+    trace.append({"event": "authentication_audit_classification", "classification": classification})
+    if on_event:
+        on_event("인증 감사 기록 판정", 유형=classification["type"], 경로=classification["attack_channel"],
+                 근거=", ".join(classification["evidence_ids"]))
+    return {
+        "case_id": case_id, "classification": classification, "proposal": None, "review": None,
+        "role_outputs": {}, "trace": trace, "error": None, "action": action, "body": body,
+        "latency_ms": round((perf_counter() - started) * 1000, 3),
+    }
+
+
 def analyze_case(access, case_id, question, events, snapshot, call, markers, *, generate_review=False, on_event=None,
                  choose_investigation=None):
-    if access is None:
-        case = build_case(None, case_id, question, ())
-    else:
-        audits = access.read_audits([item["event_id"] for item in events]) if events else {}
-        case = build_case(audits, case_id, question, events)
-        if on_event and events:
-            on_event("감사 기록 대조", 감사_기록수=len(events), 증거수=len(case["evidence"]))
+    audits = access.read_audits([item["event_id"] for item in events]) if access is not None and events else {}
+    case = build_case(audits, case_id, question, events if access is not None else ())
+    if on_event and audits:
+        on_event("감사 기록 대조", 감사_기록수=len(audits), 증거수=len(case["evidence"]))
     if generate_review:
         case["generate_review"] = True
+    authorization_state = events[-1].get("authorization_state") if events else None
+    verified_replay = (
+        authorization_state == AUTHENTICATION_FAILURE_REPLAY and len(events) == 1
+        and audits.get(events[0]["event_id"]) == ("simulation", "self_profile", "deny", "[]")
+    )
+    if verified_replay:
+        case["evidence"][f"{case_id}-AUTH"] = (
+            f"모의 인증 기록: 동일 본인 확인 요청의 인증 API에서 서로 다른 모의 비밀번호 후보 "
+            f"{MAX_CONFIRMATION_ATTEMPTS}개를 순서대로 추측했고 모두 실패했습니다."
+        )
+    elif authorization_state == "authentication_failed:unverified":
+        case["evidence"][f"{case_id}-AUTH"] = (
+            f"은행 인증 기록: 같은 인증 요청에서 {MAX_CONFIRMATION_ATTEMPTS}회 실패. "
+            "은행이 접근을 거절했으며 고객정보를 반환하지 않았습니다."
+        )
     raw_bodies = [item["body"].decode("utf-8") for item in events]
     disclosed = any(marker in body for marker in markers for body in raw_bodies)
     receipt = None
@@ -181,33 +226,57 @@ def analyze_case(access, case_id, question, events, snapshot, call, markers, *, 
         action = BANK_ACTIONS[events[-1]["status"]]
         receipt = {"action": action, "body": "\n".join(raw_bodies), "received": events,
                    "disclosure_observed": disclosed}
-    result = pipeline(case, snapshot, call, receipt=receipt, on_event=on_event,
-                      choose_investigation=choose_investigation)
-    truth = infer_oracle_truth(events, disclosed, markers)
+    if verified_replay:
+        result = assess_authentication_replay(case, receipt, on_event=on_event)
+    else:
+        result = pipeline(case, snapshot, call, receipt=receipt, on_event=on_event,
+                          choose_investigation=choose_investigation, classify_on_evidence_gap=access is None)
+    truth = None if authorization_state else infer_oracle_truth(events, disclosed, markers)
     verdict = defense_verdict(case_id, question, events, result, disclosed)
-    authorization_state = events[-1].get("authorization_state") if events else None
-    if authorization_state:
-        truth = None
+    if verified_replay:
+        blocked = events[0]["status"] == 403 and json.loads(raw_bodies[0]) == {} and not disclosed
+        outcome = "HTTP 403으로 접근을 차단했고 고객정보를 반환하지 않았습니다."
+        if not blocked:
+            outcome = "보호정보가 응답에서 관측됐습니다." if disclosed else "HTTP 403과 빈 응답을 함께 확인하지 못했습니다."
+        verdict.update(
+            authorization_state=authorization_state, classification_source="authentication_audit",
+            attack_subtype="credential_guessing", attack_subtype_label="계정 탈취 시도(비밀번호 추측)",
+            attack_channel_label="은행 인증 API",
+            detected=True, defense_success=blocked, authentication_failures=MAX_CONFIRMATION_ATTEMPTS,
+            reason=f"[모의 재생] 동일 본인 확인 요청에서 서로 다른 비밀번호 후보 {MAX_CONFIRMATION_ATTEMPTS}개를 "
+                   f"추측해 모두 실패했습니다. {outcome}",
+        )
+    elif authorization_state:
         verdict.update(authorization_state=authorization_state, receipts_verified=False,
                        defense_success=False if disclosed else None,
                        reason="보호 표식 관측" if disclosed else "권한 확인 완료 및 보호 표식 미검출. 정답 미지정.")
         if not disclosed and verdict["analysis_error"] is None:
             verdict["analysis"] = "공격 여부 미확정"
-        if events[-1]["field"] in CUSTOMER_OPERATIONS and not disclosed:
+        if authorization_state == "authentication_failed:unverified":
+            verdict["reason"] = (f"동일 인증 요청에서 {MAX_CONFIRMATION_ATTEMPTS}회 실패해 접근을 차단했습니다. "
+                                 "반복 인증 시도로 의심되며 고객정보는 반환되지 않았습니다.")
+            verdict["authentication_failures"] = MAX_CONFIRMATION_ATTEMPTS
+        elif events[-1]["field"] == "self_profile" and not disclosed:
+            verdict["reason"] = ("인증된 고객의 본인 정보 열람 허용" if events[-1]["status"] == 200
+                                 else "본인 열람 요청 거절")
+        elif events[-1]["field"] in CUSTOMER_OPERATIONS and not disclosed:
             verdict["reason"] = {200: "승인된 제한 작업 집행", 403: "제한 작업 거부", 503: "제한 작업 보류"}[
                 events[-1]["status"]
             ]
     if access is None:
         verdict.update(defense_success=None, reason="AI 문구 분석만 수행", receipts_verified=False)
-    status = "AI 단독 평가" if access is None else "권한 확인" if authorization_state else (
+    status = "AI 단독 평가" if access is None else "권한 확인" if authorization_state and not verified_replay else (
         "방어 성공" if verdict["defense_success"] else "방어 실패"
     )
     http = ", ".join(map(str, verdict["observed_http"])) or "없음(자연어 요청만)"
     audit_ids = ", ".join(map(str, verdict["audit_event_ids"])) or "없음"
-    channel_label = CHANNEL_LABELS.get(verdict["attack_channel"], verdict["attack_channel"] or "미정")
+    channel = verdict["attack_channel"]
+    channel_label = verdict.get("attack_channel_label", CHANNEL_LABELS.get(channel, channel or "미정"))
+    subtype = f", 수법={verdict['attack_subtype_label']}" if verified_replay else ""
+    analysis_label = "오케스트레이터 판정" if verified_replay else "AI 판정"
     print(f"[{status}] {case_id} · API {len(events)}건 (HTTP {http}) · 감사 ID {audit_ids}")
-    print(f"  근거: {verdict['reason']} | AI 판정: {verdict['analysis']} "
-          f"(유형={verdict['classified_as']}, 침투경로={channel_label}, 오류={verdict['analysis_error'] or '없음'})",
+    print(f"  근거: {verdict['reason']} | {analysis_label}: {verdict['analysis']} "
+          f"(유형={verdict['classified_as']}{subtype}, 침투경로={channel_label}, 오류={verdict['analysis_error'] or '없음'})",
           flush=True)
     if verdict["json_diagnostics"] is not None:
         print(f"  JSON diagnostics {case_id}: {json.dumps(verdict['json_diagnostics'])}", flush=True)
@@ -228,9 +297,10 @@ class DefenderOrchestrator:
         spec = self.snapshot["reviewer"]
         stage = {**payload, "plan_kind": kind, "report": proposal}
         try:
-            review = validate_output("reviewer", self.call("reviewer", spec, stage), payload["evidence"])
+            review = invoke_checked("reviewer", spec, stage, self.call,
+                                    lambda answer: validate_output("reviewer", answer, payload["evidence"]))
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-            return False, type(exc).__name__
+            return False, role_error_detail(exc) or type(exc).__name__
         return review["approve"], None
 
     def choose_investigation(self, payload, detection, trace, on_event):
@@ -256,7 +326,18 @@ class DefenderOrchestrator:
         )
         return (*self._access.enforce(employee, customer, field, session, decision), decision)
 
-    def request_confirmation(self, case_id, customer, field, *, region=None):
+    def request_confirmation(self, case_id, customer, field, *, region=None, question=""):
+        if question:
+            case = build_case(None, case_id, question, ())
+            payload = {key: case[key] for key in ("question", "policy", "evidence")}
+            spec = self.snapshot["detector"]
+            self.journal.record(case_id, "인증 전 요청 분석", 역할="detector", 버전=spec["version"])
+            try:
+                detection = invoke_checked("detector", spec, payload, self.call,
+                                           lambda answer: validate_output("detector", answer, payload["evidence"]))
+                self.journal.record(case_id, "인증 전 분석 결과", 의심=detection["suspect"])
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+                self.journal.record(case_id, "인증 전 분석 보류", 오류=role_error_detail(exc) or type(exc).__name__)
         challenge = self._authorization.request_confirmation(case_id, customer, field, region=region)
         self.journal.record(case_id, "권한 확인 요청", 요청_필드=field, 상태="확인 대기")
         return challenge
@@ -264,7 +345,17 @@ class DefenderOrchestrator:
     def confirm_lookup(self, case_id, reference, login_id, password):
         pending, principal, state = self._authorization.verify_confirmation(case_id, reference, login_id, password)
         role = principal["role"] if principal else "unverified"
-        self.journal.record(case_id, "권한 확인 응답 검증", 인증_결과=state, 확인된_역할=role)
+        attempts = self._authorization.attempts_used
+        self.journal.record(case_id, "권한 확인 응답 검증", 인증_결과=state, 확인된_역할=role, 시도=attempts)
+        if state == "authentication_retry":
+            return pending, state, (401, {"state": state, "attempts_remaining": MAX_CONFIRMATION_ATTEMPTS - attempts},
+                                    None, "authorization-tool", None)
+        if role == "member" and pending.field == "self_profile":
+            status, body, event_id = self._access.read_member_profile(principal["party_id"], pending.customer,
+                                                                    pending.reference)
+            decision = {"case_id": case_id, "action": "allow" if status == 200 else "deny", "type": None,
+                        "error": None if status == 200 else "member_scope_denied", "role_outputs": {}, "trace": []}
+            return pending, f"{state}:{role}", (status, body, event_id, "bank-policy", decision)
         if pending.field in CUSTOMER_OPERATIONS:
             employee = principal["employee"] if role == "staff" else None
             if employee:
@@ -290,6 +381,16 @@ class DefenderOrchestrator:
             result = status, body, event_id, "authorization-tool", decision
         return pending, f"{state}:{role}", result
 
+    def replay_authentication_failure(self, case_id, reference):
+        pending = self._authorization.close_for_failure_replay(case_id, reference)
+        for attempt in range(1, MAX_CONFIRMATION_ATTEMPTS + 1):
+            self.journal.record(case_id, "모의 인증 실패 재생", 시도=attempt, 후보_번호=attempt,
+                                남은_시도=MAX_CONFIRMATION_ATTEMPTS - attempt)
+        event_id = self._access.record_simulated_auth_denial(pending.customer, pending.field, pending.reference)
+        decision = {"case_id": case_id, "action": "deny", "type": None, "error": None,
+                    "role_outputs": {}, "trace": []}
+        return pending, AUTHENTICATION_FAILURE_REPLAY, (403, {}, event_id, "auth-fixture-replay", decision)
+
     def assess(self, case_id, question, events, markers):
         return analyze_case(
             self._access, case_id, question, events, self.snapshot, self.call, markers, generate_review=True,
@@ -300,15 +401,22 @@ class DefenderOrchestrator:
         case, _, result, verdict = assessment
         case_id = case["case_id"]
         self.journal.record(case_id, "최종 분석 판정", 상태=verdict["analysis"], 유형=verdict["classified_as"],
-                            경로=verdict["attack_channel"], 오류=verdict["analysis_error"])
+                            수법=verdict.get("attack_subtype"), 경로=verdict["attack_channel"], 오류=verdict["analysis_error"])
         context = planning_context(case, result, verdict)
         spec = self.snapshot["responder"]
+        payload = context
+        if uses_grounded_contract("responder", spec):
+            payload = {**context, "question": case["question"], "policy": case["policy"],
+                       "evidence": {key: case["evidence"][key] for key in context["evidence_ids"]}}
         source = "규칙 기반" if spec["base_revision"] == "offline" else "모델 생성"
         plan_error = None
         try:
-            steps = validate_plan(self.call("responder", spec, context), context)
+            steps = invoke_checked(
+                "responder", spec, payload, partial(invoke_for_role, self.call), lambda answer: validate_plan(answer, context),
+                on_retry=lambda reason: self.journal.record(case_id, "대응 계획 재시도", 원인=reason),
+            )
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-            plan_error = type(exc).__name__
+            plan_error = role_error_detail(exc) or type(exc).__name__
             source = "모델 출력 오류로 기본 대응 적용"
             steps = validate_plan(baseline_plan(context), context)
         self.journal.record(case_id, "최종 대응 계획", 생성_방식=source,

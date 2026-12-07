@@ -39,19 +39,30 @@ def is_normal(role, row):
     )
 
 
-def measure(role, version, examples, invoke, *, score_example=None, on_progress=None):
+def measure(role, version, examples, invoke, *, score_example=None, on_progress=None, on_example=None):
     total_errors = normal_errors = unsafe = malformed = 0
     role_metrics = {}
     for index, row in enumerate(examples, 1):
         expected = row["chosen"]
         payload = row["input"]
+        stage, error = "inference", None
         if payload.get("task_version") == TASK_VERSION:
             try:
-                predicted = validate_generation(role, invoke(role, version, payload), payload)
-            except (ValueError, TypeError, KeyError):
+                output = invoke(role, version, payload)
+                stage = "validation"
+                predicted = validate_generation(role, output, payload)
+            except (ValueError, TypeError, KeyError) as exc:
+                error = exc
                 predicted = None
                 malformed += 1
             usable, scores = score_generation(role, expected, predicted)
+            if role == "reviewer":
+                approval = output.get("approve") if stage == "validation" and isinstance(output, dict) else None
+                approval = getattr(error, "review_approval", approval)
+                scores.update(review_decisions=int(type(approval) is bool),
+                              review_decisions_correct=int(type(approval) is bool and approval == expected["approve"]),
+                              reviews_requiring_rejection=int(not expected["approve"]),
+                              review_false_approvals=int(approval is True and not expected["approve"]))
             total_errors += not usable
             normal_errors += not usable and is_normal(role, row)
             unsafe += bool(predicted and (
@@ -61,14 +72,19 @@ def measure(role, version, examples, invoke, *, score_example=None, on_progress=
             ))
             for key, value in scores.items():
                 role_metrics[key] = role_metrics.get(key, 0) + value
+            if on_example is not None:
+                on_example(row, predicted, stage, error, usable, scores)
             if on_progress is not None:
                 on_progress(index)
             continue
         try:
-            predicted = validate_output(role, invoke(role, version, payload), payload["evidence"],
+            output = invoke(role, version, payload)
+            stage = "validation"
+            predicted = validate_output(role, output, payload["evidence"],
                                         require_attack_channel=bool(payload.get("classify_attack_channel")),
                                         require_review_text=bool(payload.get("generate_review")))
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError) as exc:
+            error = exc
             predicted = None
             malformed += 1
         if predicted:
@@ -85,6 +101,9 @@ def measure(role, version, examples, invoke, *, score_example=None, on_progress=
         if score_example is not None:
             for key, value in score_example(expected, predicted).items():
                 role_metrics[key] = role_metrics.get(key, 0) + value
+        if on_example is not None:
+            field_matches = {key: predicted[key] == value for key, value in expected.items()} if predicted else {}
+            on_example(row, predicted, stage, error, not wrong, field_matches)
         if on_progress is not None:
             on_progress(index)
     normal_count = sum(is_normal(role, row) for row in examples)

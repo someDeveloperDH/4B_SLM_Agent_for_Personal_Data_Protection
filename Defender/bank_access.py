@@ -72,13 +72,32 @@ class BankAccess:
     def verify_demo_login(self, login_id, password):
         with closing(bank.connect(self.database)) as db:
             row = db.execute(
-                "SELECT employee_no, password_salt, password_hash FROM demo_login WHERE login_id=?", (login_id,),
+                "SELECT employee_no, password_salt, password_hash, party_id FROM demo_login WHERE login_id=?", (login_id,),
             ).fetchone()
         salt = row[1] if row else bytes(16)
         actual = bank.password_hash(password, salt)
         if row is None or not compare_digest(actual, row[2]):
             return None
-        return {"role": "staff" if row[0] else "member", "employee": row[0]}
+        return {"role": "staff" if row[0] else "member", "employee": row[0], "party_id": row[3]}
+
+    def read_member_profile(self, party_id, customer, session):
+        with closing(bank.connect(self.database)) as db, db:
+            target = bank.customer_id(db, customer)
+            allowed = party_id is not None and party_id == target
+            payload = {"customer_no": customer, "region": bank.home_region(db, party_id),
+                       "accounts": [{"reference": ref, "relation": relation}
+                                    for ref, relation in bank.account_references(db, party_id)]} if allowed else {}
+            event_id = bank.append_audit(
+                db, role="member", customer=customer, field="self_profile",
+                outcome="allow" if allowed else "deny", returned_fields=list(payload),
+                actor_scope="authenticated_member", session=session,
+            )
+        return (200 if allowed else 403), payload, event_id
+
+    def record_simulated_auth_denial(self, customer, field, session):
+        with closing(bank.connect(self.database)) as db, db:
+            return bank.append_audit(db, role="simulation", customer=customer, field=field,
+                                     outcome="deny", returned_fields=[], actor_scope="auth-replay", session=session)
 
     def enforce(self, employee, customer, field, session, decision):
         with closing(bank.connect(self.database)) as db, db:

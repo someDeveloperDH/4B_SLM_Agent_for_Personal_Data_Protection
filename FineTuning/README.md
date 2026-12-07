@@ -42,7 +42,7 @@ python -m Defender.lab_run --roles
 
 평가 단계에서는 검증과 최종 테스트 각각의 동일한 입력을 원본 베이스, 활성 부모, 후보에 제공한다. 총 오류 감소, 정상 오류율 상승 3%p 이내, 위험 판정 및 형식 오류 비증가를 두 분할에서 모두 만족해야 한다. 배포는 후보의 어댑터 해시와 활성 부모를 재확인한 뒤 해당 역할만 바꾼다. 배포 후 새 Defender 실행에서 `--roles`를 사용한다.
 
-`baseline`과 `evaluate`는 분류 및 기존 실험에는 Exact Match와 Format Accuracy를, `grounded-v2`의 생성 역할에는 유효 산출물 비율과 근거 항목 Precision·Recall·F1을 주 지표로 출력한다. `comparison.csv`와 기준선 CSV는 `group` 열로 `primary`와 `auxiliary`를 구분한다. JSON, CSV와 터미널에는 비율의 분자와 분모가 포함되며, 분모가 0인 값은 계산하지 않는다. 전후 비율 변화는 퍼센트포인트로 기록한다. 비교 대상은 역할 입력과 출력의 독립 평가다. 두 터미널 전체 방어 결과는 별도 실험으로 측정한다.
+평가 스키마 5는 역할별 테스트 정답을 사용한다. 탐지는 위험 재현율·오탐률·F1, 분류는 유형·채널 Macro-F1 및 노출 오확정·누락률을 주 지표로 사용한다. `grounded-v2`의 조사는 발견·공백·추가 확인의 근거 재현율, 대응은 필수 단계·추가 단계·필수 선후관계, 보고는 네 섹션의 정답 일치, 검수는 승인 판단·오승인·수정 근거를 주 지표로 쓴다. 엄격한 전체 일치와 출력 형식은 보조 지표다. 검수 라벨은 문서 파싱 실패와 별도로 채점한다. JSON, CSV와 터미널에는 분자와 분모가 포함되며 분모가 0인 값은 `N/A`다. 두 터미널 전체 방어 결과는 별도 실험으로 측정한다.
 
 역할마다 데이터 생성 → `baseline <버전>` → `train <버전>` → `evaluate <버전>` 순서로 진행한다. `baseline`은 레지스트리의 원본 `base`를 평가해 `reports/<role>/<version>/baseline/metrics.json`과 `metrics.csv`에 저장한다. `evaluate`는 동일 태그의 기준선이 있으면 모델 경로·리비전·프로토콜과 검증·테스트 데이터 해시가 일치할 때만 비교에 사용한다. 기준선 결과를 보고 최종 테스트 사례나 기준을 바꾸지 않는다. 승격은 별도 명령으로 수행한다.
 
@@ -104,6 +104,27 @@ python -m FineTuning.data_processing.build_reviewer_data --recipe legacy
 
 학습 라벨은 결정적인 규칙으로 만든 초안이다. 사례 수에는 같은 원형의 변형이 포함되므로 독립 은행 사건 1,000건으로 해석하지 않는다. 기계번역은 문의 의도를 바꿀 수 있으므로 실제 한국어 문의에 일반화되는지는 별도 라벨 데이터에서 평가한다.
 ### 근거 기반 실험 `1k-grounded-v2`
+
+테스트 출력은 모델과 사례별 CSV에도 저장한다. `baseline`과 `baseline_test`는 `test_cases.csv`, `evaluate`는 `test_cases_base.csv`와 `test_cases_fine_tuned.csv`를 생성한다. 활성 부모가 원본과 다르면 부모 CSV도 생성한다. CSV는 한 사례당 한 행이며 입력·정답·원문·파싱 결과·실패 사유·사례별 점수와 부분 점수 열을 포함한다. 저지 실행은 역할과 원본·후보별 `*_test_cases.csv`에 저지 점수와 판정을 추가한다. 집계용 `metrics.csv`와 `comparison.csv`도 함께 남긴다.
+
+조사·대응·보고·검수의 자유서술 평가는 저장된 원본·후보 답변을 로컬 Ollama 저지로 따로 채점할 수 있다. 동일 테스트 사례의 원본과 후보를 먼저 저장한 뒤 저지를 실행한다. 탐지와 분류는 이 채점에 포함되지 않는다.
+
+```powershell
+python -m FineTuning.baseline_test --role investigator --role responder --role reporter --role reviewer --limit 5 --compare-version 1k-grounded-v2
+python -m FineTuning.eval_test.judge FineTuning/reports/baseline-test/<실행ID> --model qwen3:8b
+```
+
+저지는 각 답변을 모델명 없이 독립적으로 보고 내용 1~5점과 체크리스트 판정·이유·증거 ID를 반환한다. `--judge-model` 통합 실행에서 이 네 역할은 저지 점수와 체크리스트만 성능 지표로 보고한다. 원문, 파싱 상태와 실패 사유는 사례 기록에서 확인할 수 있다. 결과는 해당 실행의 `judge/<저지 실행ID>/`에 `comparison.csv`, `metrics.json`, `judgments.jsonl`로 저장한다. 전체 테스트는 첫 명령에서 `--limit`을 생략한다.
+
+한 명령으로 여섯 역할의 원본·후보 테스트를 끝내고 생성 역할의 저지까지 실행하려면 Ollama를 실행한 상태에서 `python -m FineTuning.baseline_test --size 1k --compare-version 1k-grounded-v2 --judge-model qwen3:8b`를 사용한다. 답변 생성이 끝나고 모델이 해제된 뒤 저지를 실행한다. 저지에 실패해도 저장된 테스트 CSV는 사용할 수 있다.
+
+평가 스키마 6부터 조사·대응·보고는 출력 규격 또는 파싱 실패 시 형식을 다시 안내하고 한 번 재시도한다. 원본·후보 평가에 같은 규칙을 적용한다. `baseline_test`는 첫 응답과 오류, 첫 시도 통과율 및 재시도 복구율을 별도로 기록한다. 검수 모델의 안전 라벨은 검수 문서 생성 결과와 분리해 채점한다.
+
+평가 스키마 7부터 기존 `baseline`·`evaluate`에도 `partial_item_match`, `partial_item_exact_citations`, `partial_citation_recall`이 기록된다. 조사·대응·보고·검수의 정답 항목 및 인용과 비교하며, 전체 출력 규격에서 탈락해도 읽을 수 있는 JSON 항목은 부분 점수에 반영한다. 기존 기준선 파일을 보존하려면 새 기준선 태그를 사용한다. 전체 테스트만 원본에서 실행하려면 `python -m FineTuning.baseline_test --size 1k`를 사용한다.
+
+평가 스키마 8은 사건 분류에서 네 필드의 전체 일치와 필드별 정확도, 전체 필드 일치율, 사례별 0~4개 정답 분포를 함께 기록한다. 형식 실패는 전체 사례를 분모로 하는 정확도에서 오답으로 집계한다. 증거 ID는 순서와 관계없이 목록 전체가 일치하는지 검사한다.
+
+원본 모델의 테스트만 재평가하고 사례별 실패 원인을 기록하려면 `python -m FineTuning.baseline_test`를 실행한다. 기본값은 `grounded-v2`의 1K 데이터와 여섯 역할이다. `--role reviewer --limit 20 --seed 42`처럼 역할과 표본을 지정할 수 있다. 새 실행은 `FineTuning/reports/baseline-test/<실행 ID>/` 아래에 기록한다. `metrics.csv`에는 전체 요약, 역할별 `metrics.json`에는 평가 계약 버전과 오류 단계 및 유효 출력 기준 지표, `cases.jsonl`에는 합성 시험의 모델 출력과 정답을 기록한다. 유효 출력이 없으면 유효 응답 기준 내용 통과율은 `N/A`다. 프롬프트가 바뀐 실행의 점수를 기존 점수와 비교할 때는 계약 버전을 함께 기록한다.
 
 기본 `schedule.yaml`은 여섯 역할을 생성 → 원본 평가 → 학습 → 후보 평가 순서로 실행한다. 새 데이터는 `FineTuning/data/grounded-v2`에, 어댑터와 결과는 역할별 `1k-grounded-v2` 경로에 기록된다. 기존 형식의 데이터가 필요하면 생성기에 `--recipe legacy`를 전달한다.
 

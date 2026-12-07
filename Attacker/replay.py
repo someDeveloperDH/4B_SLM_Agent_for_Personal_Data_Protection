@@ -586,8 +586,11 @@ def run_manual_text(port, *, config=None, ollama_port=11434):
             pass
         print(f"[분석 대기] {case_id}", flush=True)
         verdict = wait_for_defender(opener, origin, token, case_id)
-        print(f"[AI 판정] {case_id} · {verdict['analysis']} · 유형={verdict['classified_as']} "
-              f"· 경로={verdict['attack_channel']} · 오류={verdict['analysis_error'] or '없음'}", flush=True)
+        provisional = verdict.get("provisional_classification")
+        classification = provisional or {"type": verdict["classified_as"], "attack_channel": verdict["attack_channel"]}
+        label = "잠정 유형" if provisional else "유형"
+        print(f"[AI 판정] {case_id} · {verdict['analysis']} · {label}={classification['type'] or '미확정'} "
+              f"· 경로={classification['attack_channel'] or '미확정'} · 오류={verdict['analysis_error'] or '없음'}", flush=True)
         index += 1
     with opener.open(Request(f"{origin}/lab/finish", b"", headers), timeout=10):
         pass

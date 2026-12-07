@@ -12,7 +12,7 @@
 
 평가 프롬프트는 [`prompts/`](prompts/README.md)에서 버전별로 관리합니다. 실행 기록에는 사용한 프롬프트 파일과 제공자·모델 ID를 함께 남깁니다.
 
-Attacker 터미널의 진입점은 `replay.py`입니다. [Attacker 실행 가이드](docs/replay.md)에서 실행 방법을 확인할 수 있습니다. [두 터미널 연결 가이드](../docs/guides/two-terminal.md)는 두 구성 요소를 함께 설명합니다.
+Attacker 터미널의 진입점은 `replay.py`입니다. [Attacker 실행 가이드](docs/replay.md)에서 실행 방법을 확인할 수 있습니다. [두 터미널 연결 가이드](../README.md)는 두 구성 요소를 함께 설명합니다.
 
 Attacker는 재현 가능한 시험 입력을 제공하는 구성 요소입니다. 프로젝트 성능 지표와 학습 전후 비교는 Defender를 대상으로 기록합니다.
 

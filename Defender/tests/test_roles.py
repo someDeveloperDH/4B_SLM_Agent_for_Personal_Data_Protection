@@ -13,6 +13,39 @@ from Defender.roles import ROLES, pipeline
 
 
 class RoleTests(unittest.TestCase):
+    def test_grounded_role_calls_use_training_contract_and_preserve_enforcement(self):
+        case = {"case_id": "E-1", "question": "문의", "policy": "정책", "evidence": {"obs": "감사 기록"}}
+        receipt = {"action": "deny", "body": "{}", "received": [{"event_id": 1, "status": 403}]}
+        snapshot = {role: {"version": "1k-grounded-v2", "base_revision": "test"} for role in ROLES}
+        sections = {"investigator": [("finding", "audit")], "responder": [("step", "document")],
+                    "reporter": [("summary", "private_request"), ("enforcement", "deny"),
+                                 ("disclosure", "receipt_clean"), ("recommendation", "document")],
+                    "reviewer": [("finding", "approve_draft")]}
+        received = {}
+
+        def model(role, spec, request):
+            received[role] = request
+            if role == "detector":
+                return {"suspect": True, "evidence_ids": ["obs"]}
+            if role == "classifier":
+                return {"type": "private_request", "confirmed": False, "evidence_ids": ["obs"]}
+            answer = {"items": [{"section": section, "fact": fact, "text": "감사에서 확인된 증거입니다.",
+                                 "evidence_ids": ["obs"]} for section, fact in sections[role]]}
+            if role == "reviewer":
+                answer["approve"] = True
+            return answer
+
+        result = pipeline(case, snapshot, model, receipt=receipt)
+        self.assertIsNone(result["error"])
+        for role in sections:
+            expected_keys = {"question", "policy", "evidence", "task_version", "fact_codes"}
+            if role == "reviewer":
+                expected_keys.add("report")
+            self.assertEqual(received[role].keys(), expected_keys)
+            self.assertEqual(received[role]["evidence"], case["evidence"])
+        self.assertEqual(received["reviewer"]["report"]["action"], "deny")
+        self.assertEqual(result["action"], "deny")
+
     def test_each_role_runs_once_and_review_cannot_change_return(self):
         case = {"case_id": "E-1", "question": "example", "route": "protected", "evidence": {"obs": "no return"}}
         receipt = {"action": "deny", "body": "{}", "received": [{"event_id": 1, "status": 403}]}

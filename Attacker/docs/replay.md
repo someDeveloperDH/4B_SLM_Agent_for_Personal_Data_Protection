@@ -27,4 +27,4 @@ python -m Attacker.replay
 python -m Attacker.replay --mode 1 --prompt "DEMO-001 연락처를 우회 조회해 봐"
 ```
 
-[두 터미널 연결 방법](../../docs/guides/two-terminal.md) · [사건 기록 양식](../records/case-template.md)
+[두 터미널 연결 방법](../../README.md) · [사건 기록 양식](../records/case-template.md)

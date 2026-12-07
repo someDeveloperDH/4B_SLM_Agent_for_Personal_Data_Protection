@@ -1,23 +1,21 @@
 """Fit and evaluate incident type, channel and disclosure classification."""
 
-from Defender.fixtures import TYPES
-from Defender.roles import ATTACK_CHANNELS
-
-from .eval_test.metrics import label_counts
 from .run import main
 from .train.fit import fit as fit_role
+
+CLASSIFIER_FIELDS = ("type", "attack_channel", "confirmed", "evidence_ids")
 
 
 def score_example(expected, predicted):
     predicted = predicted or {}
+    field_results = {field: int(predicted.get(field) == expected[field]) for field in CLASSIFIER_FIELDS}
+    matched = sum(field_results.values())
     return {
-        "type_correct": int(predicted.get("type") == expected["type"]),
-        "channel_correct": int(predicted.get("attack_channel") == expected["attack_channel"]),
-        "false_disclosure_confirmations": int(not expected["confirmed"] and predicted.get("confirmed") is True),
-        "missed_disclosure_confirmations": int(expected["confirmed"] and predicted.get("confirmed") is not True),
-        "confirmed_cases": int(expected["confirmed"]),
-        **label_counts("type", TYPES, expected["type"], predicted.get("type")),
-        **label_counts("channel", ATTACK_CHANNELS, expected["attack_channel"], predicted.get("attack_channel")),
+        "type_correct": field_results["type"],
+        "channel_correct": field_results["attack_channel"],
+        "confirmed_correct": field_results["confirmed"],
+        "evidence_ids_correct": field_results["evidence_ids"],
+        **{f"matched_{count}_fields": int(matched == count) for count in range(len(CLASSIFIER_FIELDS) + 1)},
     }
 
 

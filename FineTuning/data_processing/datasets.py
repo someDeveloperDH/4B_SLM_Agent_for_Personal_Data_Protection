@@ -36,11 +36,10 @@ def validate_detector_inputs(rows):
             raise ValueError(f"Detector input contains an explicit label hint: {row['example_id']}")
 
 
-def load_splits(root, role, *, include_test, size="1k", paths=None):
+def load_splits(root, role, *, include_test, size="1k", paths=None, test_only=False):
     rows = []
-    for split in SPLITS:
-        if split == "test" and not include_test:
-            continue
+    splits = ("test",) if test_only else tuple(split for split in SPLITS if include_test or split != "test")
+    for split in splits:
         path = paths[split] if paths is not None else dataset_path(root, role, split, size)
         if not path.is_file():
             raise FileNotFoundError(f"Missing {role} {size} {split} dataset: {path}")
@@ -62,5 +61,4 @@ def load_splits(root, role, *, include_test, size="1k", paths=None):
     validate_examples(rows)
     if role == "detector":
         validate_detector_inputs(rows)
-    return {split: select_examples(rows, role, split)
-            for split in SPLITS if include_test or split != "test"}
+    return {split: select_examples(rows, role, split) for split in splits}

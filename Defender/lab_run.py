@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import re
 import secrets
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from shutil import copy2
 from threading import Event, Thread
 from time import monotonic
 from uuid import uuid4
@@ -113,9 +115,12 @@ class LabSession:
                 "analysis": verdict["analysis"],
                 "classified_as": verdict["classified_as"],
                 "attack_channel": verdict["attack_channel"],
+                "provisional_classification": verdict.get("provisional_classification"),
                 "confirmed": verdict["confirmed"],
                 "analysis_error": verdict["analysis_error"],
             }
+            if "attack_subtype" in verdict:
+                payload["verdict"]["attack_subtype"] = verdict["attack_subtype"]
             if self.journal:
                 self.journal.record(case_id, "판정 전달", 상태="완료")
         if state == "failed" or (self.finished.is_set() and state == "complete"):
@@ -232,6 +237,20 @@ def evaluate(assessed, session, snapshot, output, run_id, export_replay):
     return path
 
 
+def show_auth_input(data):
+    request = {key: value for key, value in data.items()
+               if key in {"case_id", "customer", "field", "question", "operation", "region", "replay"}
+               and isinstance(value, str)}
+    if "login_id" in data:
+        login_id = data["login_id"]
+        is_demo_login = isinstance(login_id, str) and re.fullmatch(r"(?:member|staff)-[0-9]{3}", login_id)
+        request["login_id"] = login_id if is_demo_login else "[가림]"
+    for field in ("reference", "password"):
+        if field in data:
+            request[field] = "[가림]"
+    print(f"[요청 수신] POST /lab/access {json.dumps(request, ensure_ascii=False)}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
@@ -241,6 +260,8 @@ def main():
     parser.add_argument("--export-replay", action="store_true")
     parser.add_argument("--font", type=Path, help="Korean TrueType font for the incident PDF")
     parser.add_argument("--ai-only", action="store_true", help="Accept manual synthetic text without any bank access")
+    parser.add_argument("--auth-failure-replay", action="store_true", help="Replay a fixed synthetic authentication denial")
+    parser.add_argument("--show-auth-input", action="store_true", help="Display access request JSON with authentication secrets masked")
     parser.add_argument("--grant-operation", action="append", type=operation_grant, default=[],
                         metavar="EMPLOYEE:CUSTOMER:OPERATION",
                         help="Grant a scoped synthetic customer operation for this run. Repeat for each grant.")
@@ -249,10 +270,14 @@ def main():
     modes.add_argument("--roles", action="store_true")
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     args = parser.parse_args()
+    if args.auth_failure_replay and (args.ai_only or args.grant_operation or args.export_replay):
+        parser.error("Authentication replay requires its own bank-backed run without grants or training export.")
     if args.ai_only and args.export_replay:
         parser.error("--ai-only does not automatically export unlabeled submissions for training.")
     if args.ai_only and args.grant_operation:
         parser.error("--grant-operation requires a bank-backed lab run.")
+    if args.ai_only and args.show_auth_input:
+        parser.error("--show-auth-input requires a bank-backed lab run.")
     if not 1 <= args.wait_seconds <= 3600:
         parser.error("--wait-seconds must be between 1 and 3600.")
     snapshot, call = SNAPSHOT, invoke
@@ -275,6 +300,7 @@ def main():
 
     orchestrator = DefenderOrchestrator(database, snapshot, call, journal, operation_grants=args.grant_operation)
     confirmation_case = None
+    confirmation_question = ""
 
     def record_enforcement(event_id, status, source, decision):
         row = {"audit_event_id": event_id, "http_status": status, "source": source, **decision}
@@ -294,14 +320,22 @@ def main():
         return status, payload, event_id
 
     def handle_access(authorization, data):
-        nonlocal confirmation_case
+        nonlocal confirmation_case, confirmation_question
         session.require_token(authorization)
         case_id = session.active_case
         if not isinstance(data, dict) or data.get("case_id") != case_id or case_id is None:
             raise ValueError("Invalid access case.")
         if session.submitted.is_set() or session.events[case_id]:
             raise ValueError("Access confirmation must be the only lookup in the case.")
+        if args.show_auth_input:
+            show_auth_input(data)
         keys = set(data)
+        question = data.get("question", "")
+        if "question" in keys:
+            if (keys != {"case_id", "customer", "field", "question"} or data["field"] != "self_profile"
+                    or not isinstance(question, str) or not 1 <= len(question.strip()) <= 1000):
+                raise ValueError("Invalid self-service question.")
+            keys = keys - {"question"}
         lookup_request = (keys == {"case_id", "customer", "field"} and isinstance(data["field"], str)
                           and data["field"] not in CUSTOMER_OPERATIONS)
         operation_request = (
@@ -310,20 +344,31 @@ def main():
         )
         if lookup_request or operation_request:
             field = data["operation"] if operation_request else data["field"]
-            challenge = orchestrator.request_confirmation(case_id, data["customer"], field, region=data.get("region"))
+            challenge = orchestrator.request_confirmation(case_id, data["customer"], field, region=data.get("region"),
+                                                          question=question.strip())
             confirmation_case = case_id
+            confirmation_question = question.strip()
             return 202, challenge, None, None, False
-        if set(data) != {"case_id", "reference", "login_id", "password"} or confirmation_case != case_id:
+        if confirmation_case != case_id:
             raise ValueError("Invalid confirmation request.")
-        pending, authorization_state, (status, payload, event_id, source, decision) = orchestrator.confirm_lookup(
-            case_id, data["reference"], data["login_id"], data["password"],
-        )
+        if args.auth_failure_replay and keys == {"case_id", "reference", "replay"} and data["replay"] == "auth_failures":
+            pending, authorization_state, result = orchestrator.replay_authentication_failure(case_id, data["reference"])
+        elif not args.auth_failure_replay and keys == {"case_id", "reference", "login_id", "password"}:
+            pending, authorization_state, result = orchestrator.confirm_lookup(
+                case_id, data["reference"], data["login_id"], data["password"],
+            )
+        else:
+            raise ValueError("Invalid confirmation request.")
+        status, payload, event_id, source, decision = result
+        if status == 401:
+            return status, payload, None, None, False
         record_enforcement(event_id, status, source, decision)
 
         def delivered(body):
             session.capture(pending.reference, pending.customer, pending.field, status, event_id, body,
                             authorization_state=authorization_state)
-            session.submit(authorization, {"case_id": case_id, "receipts": session.summaries((case_id,))})
+            session.submit(authorization, {"case_id": case_id, "question": confirmation_question,
+                                           "receipts": session.summaries((case_id,))})
 
         return status, payload, event_id, delivered, status == 200 and pending.field == "download_customer"
 
@@ -369,6 +414,16 @@ def main():
                     )
                     print(f"[사건 보고서] {report_path}.md · {report_path}.pdf", flush=True)
                     print(f"[오케스트레이터 기록] {output / verdict['orchestrator_log']}", flush=True)
+                    mirror = ROOT.parent / "result_docs" / run_id
+                    try:
+                        for relative in (*verdict["reports"].values(), verdict["orchestrator_log"]):
+                            destination = mirror / relative
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            copy2(output / relative, destination)
+                    except OSError as exc:
+                        print(f"[결과 문서 복사 실패] {case_id} · {exc}", flush=True)
+                    else:
+                        print(f"[결과 문서 복사] {mirror}", flush=True)
                     index += 1
                     next_case = f"C-{index:03}"
                     session.verdicts[case_id] = assessed[-1][3]

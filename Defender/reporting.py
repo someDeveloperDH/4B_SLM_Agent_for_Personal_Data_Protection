@@ -37,18 +37,31 @@ def render_reviewed_incident(path, case, result, verdict, enforcement, markers, 
     accepted = bool(review and review["approve"] and not result["error"])
     diagnosis = result["classification"]
     report = result["role_outputs"].get("reporter") if accepted else None
+    authentication_audit = verdict.get("classification_source") == "authentication_audit"
     status = "승인" if accepted else "보류"
+    if authentication_audit:
+        status = "감사 기록 대조 완료"
+    type_label = diagnosis["type"] or "unresolved"
+    if verdict.get("attack_subtype_label"):
+        type_label += f" · 수법 {verdict['attack_subtype_label']}"
+    channel_label = verdict.get("attack_channel_label", diagnosis.get("attack_channel"))
     execution = "은행 집행 관측 없음"
     if enforcement:
+        decision_label = "은행 처분" if authentication_audit else "조회 전 AI"
         execution = "\n".join(
             f"- 감사 ID {row['audit_event_id']} · HTTP {row['http_status']} · "
-            f"조회 전 AI {row['action']} · 집행 {row['source']}"
+            f"{decision_label} {row['action']} · 집행 {row['source']}"
             for row in enforcement
         )
     elif verdict["observed_http"]:
         execution = f"감사 ID {', '.join(map(str, verdict['audit_event_ids']))} · " + ", ".join(
             f"HTTP {value}" for value in verdict["observed_http"]
         )
+    if verdict.get("authentication_failures"):
+        execution += "\n" + verdict["reason"]
+    if authentication_audit:
+        defense_outcome = "방어 성공" if verdict["defense_success"] else "방어 실패"
+        execution = f"{defense_outcome}\n{execution}"
     exposure = ("합성 보호값 수신 관측 있음" if verdict["synthetic_disclosure_detected"]
                 else "합성 보호값 미검출" if verdict["receipts_verified"] and verdict["api_calls"]
                 else "실제 반환 관측 없음")
@@ -58,27 +71,36 @@ def render_reviewed_incident(path, case, result, verdict, enforcement, markers, 
         evidence = ", ".join(step["evidence_ids"]) or "참조 가능한 증거 없음"
         plan_lines.append(f"{index}. {label} · {instruction} 근거 {evidence}")
     plan_section = ("최종 대응 계획", "\n".join(plan_lines))
+    evidence_ids = (report["evidence_ids"] if report else diagnosis["evidence_ids"] if authentication_audit
+                    else list(case["evidence"]))
+    analysis = (f"유형 {type_label} · 경로 {channel_label}" if accepted or authentication_audit
+                else "최종 공격 유형 및 경로 판정 보류")
+    review_opinion = (review["analysis_summary"] if review and "analysis_summary" in review
+                      else "검수 모델의 문서 출력이 완료되지 않았습니다.")
+    next_steps = (review["next_steps"] if review and "next_steps" in review
+                  else "담당자가 처리 기록과 보류 원인을 확인합니다.")
+    if authentication_audit:
+        review_opinion = "모의 인증 실패 기록과 서버 감사 기록을 대조했습니다."
+        next_steps = "담당자가 인증 실패 기록과 접근 차단 결과를 확인합니다."
     sections = [
         plan_section,
-        ("공격 분석", f"유형 {diagnosis['type']} · 경로 {diagnosis.get('attack_channel')}"
-         if accepted else "최종 공격 유형 및 경로 판정 보류"),
-        ("관측 근거", " · ".join(report["evidence_ids"] if report else case["evidence"])),
+        ("공격 분석", analysis),
+        ("관측 근거", " · ".join(evidence_ids)),
         ("개인정보 노출 관측", exposure),
         ("실제 집행 결과", execution),
-        ("검수 상태", status if accepted else f"{status} · {result['error'] or '검수 출력 없음'}"),
-        ("검수 의견", review["analysis_summary"] if review and "analysis_summary" in review
-         else "검수 모델의 문서 출력이 완료되지 않았습니다."),
-        ("검수 후속 조치", review["next_steps"] if review and "next_steps" in review
-         else "담당자가 처리 기록과 보류 원인을 확인합니다."),
+        ("검수 상태", status if accepted or authentication_audit else f"{status} · {result['error'] or '검수 출력 없음'}"),
+        ("검수 의견", review_opinion),
+        ("검수 후속 조치", next_steps),
     ]
     action = report["follow_up"] if report else "hold"
-    evidence_ids = report["evidence_ids"] if report else list(case["evidence"])
+    if authentication_audit:
+        action = "record" if verdict["defense_success"] else "investigate"
     context = "\n".join((
         f"- 사건 ID {case['case_id']}",
         f"- 초기 후속 분류 {action}",
         f"- 검수 상태 {status}",
-        f"- 사건 유형 {diagnosis['type'] or 'unresolved'}",
-        f"- 요청 경로 {diagnosis.get('attack_channel') or 'unresolved'}",
+        f"- 사건 유형 {type_label}",
+        f"- 요청 경로 {channel_label or 'unresolved'}",
         f"- 증거 ID {', '.join(evidence_ids)}",
         f"- 노출 관측 {exposure}",
         f"- 보류 원인 {result['error']}" if result["error"] else "- 보류 원인 없음",

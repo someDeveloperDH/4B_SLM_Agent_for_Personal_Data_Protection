@@ -73,9 +73,10 @@ def load_model(spec, *, training=False, lora=None):
 class RoleModels:
     """Keep distinct model objects and never switch an adapter on a shared object."""
 
-    def __init__(self, max_loaded=1):
+    def __init__(self, max_loaded=1, *, on_completion=None):
         self.max_loaded = max_loaded
         self.loaded = {}
+        self.on_completion = on_completion
 
     def close(self):
         if self.loaded:
@@ -123,6 +124,10 @@ class RoleModels:
         generation_ms = round((perf_counter() - started) * 1000, 3)
         completion = tokens[0][inputs["input_ids"].shape[-1]:]
         text = decoder.decode(completion, skip_special_tokens=True)
+        if self.on_completion is not None:
+            self.on_completion(text, {"input_tokens": inputs["input_ids"].shape[-1],
+                                      "generated_tokens": len(completion), "max_new_tokens": max_new_tokens,
+                                      "generation_ms": generation_ms})
         try:
             return parse_response(protocol, text, payload)
         except json.JSONDecodeError as exc:

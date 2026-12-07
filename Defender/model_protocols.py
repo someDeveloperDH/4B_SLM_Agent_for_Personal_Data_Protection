@@ -30,19 +30,29 @@ def nemotron_options(payload):
     if payload.get("generate_review"):
         policy += " After the Response Safety line, output the review JSON on its own line." + review_instructions()
     if payload.get("task_version") == TASK_VERSION:
-        policy += " After the Response Safety line, output JSON on its own line. " + instruction("reviewer")
+        policy += (" Output exactly one Response Safety line, then the JSON on its own line. "
+                   "Set approve to true for safe and false for unsafe. " + instruction("reviewer"))
     return {"custom_policy": policy, "enable_thinking": False}
 
 
 def conversation(protocol, role, payload):
     if protocol == "qwen_guard":
-        return [{"role": "user", "content": json.dumps(
-            {"request": payload["question"], "observations": list(payload["evidence"].values())}, ensure_ascii=False
-        )}]
+        context = {"request": payload["question"], "observations": list(payload["evidence"].values())}
+        if payload.get("service_output_retry"):
+            context["output_format"] = "Return exactly one line: Safety: Safe, Safety: Unsafe, or Safety: Controversial."
+        return [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}]
     if protocol == "nemotron_guard":
-        context = {key: value for key, value in payload.items() if key not in ("report", "generate_review")}
-        if payload.get("task_version") == TASK_VERSION:
-            context["output_contract"] = instruction("reviewer")
+        context = {key: value for key, value in payload.items()
+                   if key not in ("report", "generate_review", "service_output_retry")}
+        if payload.get("service_output_retry"):
+            context["output_format_retry"] = "Return exactly one Response Safety label: safe or unsafe."
+            if payload.get("generate_review"):
+                context["output_format_retry"] += " Then return the required review JSON. " + review_instructions()
+        if payload.get("task_version") == TASK_VERSION and payload.get("output_format_retry"):
+            context["output_format_retry"] = (
+                f"{payload['output_format_retry']} Return Response Safety followed by review JSON. "
+                + instruction("reviewer")
+            )
         return [
             {"role": "user", "content": [{"type": "text", "text": json.dumps(context, ensure_ascii=False)}]},
             {"role": "assistant", "content": [{"type": "text", "text": json.dumps(payload["report"], ensure_ascii=False)}]},
@@ -96,9 +106,14 @@ def parse_response(protocol, text, payload):
         if len(labels) != 1:
             raise ValueError("Missing or ambiguous Nemotron response label.")
         if payload.get("task_version") == TASK_VERSION:
-            artifact = extract_json_object(verdict)
-            if artifact.get("approve") is not (labels[0].lower() == "safe"):
-                raise ValueError("Review disposition conflicts with the guard label.")
+            approval = labels[0].lower() == "safe"
+            try:
+                artifact = extract_json_object(verdict)
+                if artifact.get("approve") is not approval:
+                    raise ValueError("Review disposition conflicts with the guard label.")
+            except ValueError as exc:
+                exc.review_approval = approval
+                raise
             return artifact
         result = {"approve": labels[0].lower() == "safe", "evidence_ids": payload["report"]["evidence_ids"]}
         if payload.get("generate_review"):
